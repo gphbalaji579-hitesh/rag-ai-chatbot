@@ -1,12 +1,15 @@
 # Sourcewise — RAG AI Chatbot
 
-A local-first document Q&A application. Upload PDFs, plain text or Markdown, ask questions, and inspect the evidence behind each answer.
+A local-first document Q&A application. Upload PDFs, Word documents, plain text, Markdown or CSV files, ask questions, and inspect the evidence behind each answer.
 
 **Works immediately without an API key** in extractive mode. Configure a compatible language model to enable Retrieval-Augmented Generation (RAG), and enable dense semantic retrieval via Ollama or Sentence Transformers.
 
 ## Features
 
-- Drag-and-drop PDF, TXT and Markdown ingestion, overlapping chunks, and original PDF page citations.
+- Drag-and-drop PDF, DOCX, TXT, Markdown and CSV ingestion, overlapping chunks, and original PDF page citations.
+- Layout-preserving chunking for newly uploaded documents; backward-compatible evidence extraction for previously indexed chunks.
+- Document-aware question planning: independent evidence retrieval for common multi-part questions, matched question/answer sections, comparisons, topic-aware follow-ups and extractive overviews.
+- Answers can join evidence across adjacent PDF pages, keep citations to their source chunks, and explicitly mark unsupported requested sections. No need to re-upload existing files after upgrading.
 - Persistent SQLite knowledge base, duplicate detection and document deletion.
 - Evidence-gated BM25 keyword retrieval with short-query term coverage and proximity filters.
 - Hybrid retrieval combining lexical ranking with dense cosine similarity (Ollama or Sentence Transformers).
@@ -40,9 +43,11 @@ python -m pip install -r requirements.txt
 python -m uvicorn rag.main:app --reload
 ```
 
-Open **http://127.0.0.1:8000**. Click **Add sample knowledge base** or upload your own document, then ask a question.
+Open **http://127.0.0.1:8000**. Click **Add sample knowledge base** or upload your own document, then ask a question. Select only the documents relevant to your question.
 
 Try: **What is hybrid retrieval?** or **What does retrieval evaluation measure?**
+
+For longer questions, try a supported pattern such as `Define [topic] and explain its sources, classification and characteristics.`, `What are the advantages of [topic]?`, `Compare [topic A] and [topic B].`, or `Summarize the selected documents.` The planner looks at the documents themselves, not a hard-coded answer bank. It cites the original paragraphs and can return partial evidence when sources are incomplete.
 
 ## Upgrade an existing installation
 
@@ -144,12 +149,12 @@ flowchart LR
 
 ### RAG request flow
 
-1. Upload a PDF/TXT/MD document. The parser extracts text, preserving PDF page metadata.
-2. Split its text into 160-word chunks with 35-word overlap. Store chunks and metadata in SQLite.
+1. Upload a PDF/DOCX/TXT/MD/CSV document. The parser extracts text, preserving PDF page metadata.
+2. Split its text into 160-word chunks with 35-word overlap, preserving paragraph boundaries for newer uploads. Store chunks and metadata in SQLite.
 3. On a question, load only chunks from the current workspace and selected documents.
-4. Carry forward the original topic for explicit follow-ups. Require lexical evidence or a minimum semantic similarity, rank using BM25 and optional cosine similarity, remove redundant/weak chunks, and select up to K. Dense vectors are computed in batches and cached per chunk and model in SQLite.
+4. Plan explicit multi-part questions, comparisons, broad summaries and matching document question headings; reconstruct adjacent chunks with original source IDs. Carry forward the original topic for explicit follow-ups. Require lexical evidence or a minimum semantic similarity, rank using BM25 and optional cosine similarity, remove redundant/weak chunks, and select up to K. Dense vectors are computed in batches and cached per chunk and model in SQLite.
 5. Pass excerpts and source IDs to the configured LLM, or extract matching sentences locally.
-6. Allow the model to abstain. Validate paragraph-level citation IDs; if invalid or unavailable, apply the conservative extractive fallback. Render citations as clickable source cards. Citation validation checks identifiers and presence, not factual correctness.
+6. Allow the model to abstain; in extractive mode, return sectioned excerpts or state which requested details were not found. Validate paragraph-level citation IDs; if invalid or unavailable, apply the conservative extractive fallback. Render citations as clickable source cards. Citation validation checks identifiers and presence, not factual correctness.
 
 ## API
 
@@ -183,6 +188,7 @@ rag/
   retrieval.py   Evidence gates, BM25 and hybrid ranking
   embeddings.py  Ollama / Sentence Transformers and cache
   conversation.py Follow-up topic resolution
+  study.py       Document layout, multi-part evidence, comparisons and overviews
   generation.py  LLM prompting, citation validation, fallback
   main.py        API routes and web UI
 static/          HTML, CSS, JavaScript
@@ -199,7 +205,7 @@ Dockerfile       Container build
 python -m unittest discover -s tests -v
 ```
 
-Tests cover workspace separation, ingestion, duplicate handling, deletion, persistence, unsupported files, page-aware chunking, data-privacy relevance regression, follow-ups, hybrid ranking, cached embedding reuse and deletion, both mocked embedding backends, and mocked LLM generation/abstention/citation fallback. Model quality still needs validation with your actual model and document corpus.
+Tests cover workspace separation, ingestion, duplicate handling, deletion, persistence, unsupported files, page-aware chunking, data-privacy relevance regression, follow-ups, hybrid ranking, cached embedding reuse and deletion, both mocked embedding backends, mocked LLM generation/abstention/citation fallback, unseen synthetic PDF/DOCX/Markdown/TXT/CSV files, cross-page evidence, comparisons, partial questions, outline/table-of-contents rejection and public demo safeguards. Model quality still needs validation with your actual model and document corpus.
 
 ## Docker
 
@@ -246,8 +252,8 @@ Use the HTTPS URL returned by Render after deployment. Free service instances ca
 ## Limitations and deployment
 
 - This is a small, local, single-machine portfolio project. Do not expose the demo API publicly without authentication, quota/rate limiting, HTTPS, upload-body limits, and server-side access control. A random workspace ID is only a capability; there is no user account or password system.
-- Files are capped at 10 MB, 200 PDF pages, 600 chunks per document, and 25 documents/3,000 chunks per workspace. Scanned/image-only PDFs need OCR first; malformed or encrypted PDFs are rejected. Parsing untrusted PDFs in a public service should be sandboxed.
-- BM25 does not understand synonyms; optional embeddings improve semantic coverage. Strict gates can miss valid evidence, and even semantic similarity can return tangential results. Retrieval scores are ranking scores, not confidence probabilities.
+- Files are capped at 10 MB, 200 PDF pages, 600 chunks per document, and 25 documents/3,000 chunks per workspace. Scanned/image-only PDFs need OCR first; malformed or encrypted PDFs are rejected. Word support is DOCX body text; CSV support is UTF-8 with a header row, and it supports evidence lookups rather than arbitrary spreadsheet formulas/analytics. Legacy DOC, XLSX, images, and video are not supported. Parsing untrusted PDFs in a public service should be sandboxed.
+- BM25 does not understand synonyms; optional embeddings improve semantic coverage. Strict gates and document-layout heuristics can miss valid evidence, especially with complex questions or poorly extracted text. Extractive overviews select representative excerpts, not exhaustive summaries. Even semantic similarity can return tangential results. Retrieval scores are ranking scores, not confidence probabilities.
 - LLM instructions and citation validation reduce some hallucinations but cannot guarantee factual correctness or eliminate prompt injection. Verify sources. Conversation memory tracks a single topical antecedent for explicit follow-ups; it does not retain or trust previous assistant answers and may miss complex references.
 - The SQLite database stays outside Git. Deleting a document removes indexed passages and cached vectors from the application, but is not a forensic secure erase. Vector caches are model-name/backend-specific, not weight-version-specific; use a different versioned model tag if replacing weights. First-time indexing is synchronous and can take time with many documents.
 - No live hosted deployment is included. Model quality, download size, latency and provider costs depend on your chosen model.

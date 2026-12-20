@@ -1,17 +1,21 @@
 """Evidence-gated BM25 and optional cosine hybrid ranking."""
 import math
 import re
+import unicodedata
 from collections import Counter
 
 STOP = set("""a an the is are was were be been being to of in on at by for from
 and or but if it its this that these those with as what which who when where why how
 can could should would do does did has have had tell me about please explain list
 give describe any some define definition meaning more further details elaborate
+summarize summarise summary overview discuss outline illustrate mention state
 they them their he she him her us we you your our""".split())
 
 
 def tokens(value):
-    words = re.findall(r"[^\W_]+", value.casefold(), re.UNICODE)
+    normalized = unicodedata.normalize("NFKC", value).casefold()
+    normalized = re.sub(r"\b(?:e[\s‐‑‒–—-]*waste|electronic waste|electrical and electronic waste)\b", "ewaste", normalized)
+    words = re.findall(r"[^\W_]+", normalized, re.UNICODE)
     # Conservative plural normalization (e.g. documents -> document).
     return [w[:-1] if len(w) > 4 and w.endswith("s") and not w.endswith(("ss", "us", "is")) else w
             for w in words if w not in STOP]

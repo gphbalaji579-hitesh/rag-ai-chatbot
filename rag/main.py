@@ -17,6 +17,7 @@ from .retrieval import retrieve
 from .generation import generate
 from .embeddings import EmbeddingIndex
 from .conversation import resolve_question
+from .study import plan_answer, followup_facet
 from .public_demo import DemoGuard, DEMO_WORKSPACE, DEMO_FILES
 
 
@@ -46,7 +47,7 @@ def create_app(settings=None):
         for filename in DEMO_FILES:
             store.ingest(DEMO_WORKSPACE, filename, (ROOT / "examples" / filename).read_bytes())
     embedding_index = EmbeddingIndex(store, settings) if settings.embedding_model else None
-    app = FastAPI(title="Sourcewise RAG API", version="2.1.0",
+    app = FastAPI(title="Sourcewise RAG API", version="2.2.0",
                   description="Document retrieval and cited answers for a local-first workspace.",
                   docs_url=None if settings.public_demo else "/docs",
                   redoc_url=None if settings.public_demo else "/redoc",
@@ -108,6 +109,10 @@ def create_app(settings=None):
             raise HTTPException(400, "Enter a question.")
         retrieval_query, model_question, topic, followup = resolve_question(question, body.previous_topic)
         chunks = store.chunks(workspace, body.document_ids)
+        # Structured document evidence is extracted from the original adjacent
+        # chunks. Follow-ups use the existing contextual retrieval path.
+        planner_question = followup_facet(question, body.previous_topic) if followup else question
+        plan = plan_answer(planner_question, chunks, body.top_k) if chunks and planner_question else None
         similarities, retrieval_warning = None, None
         if embedding_index and chunks:
             try:
@@ -116,14 +121,26 @@ def create_app(settings=None):
                 # Provider failures should not prevent local retrieval or leak credentials/text.
                 logging.getLogger(__name__).warning("Semantic embedding unavailable; using lexical retrieval")
                 retrieval_warning = "Semantic model unavailable; using stricter keyword search."
-        sources = retrieve(retrieval_query, chunks, body.top_k,
-                           similarities=similarities, semantic_threshold=settings.semantic_threshold)
-        answer, mode, generation_warning = generate(model_question, sources, settings,
-                                                      retrieval_question=retrieval_query)
+        ranked = retrieve(retrieval_query, chunks, body.top_k,
+                          similarities=similarities, semantic_threshold=settings.semantic_threshold)
+        strategy = plan["strategy"] if plan else "hybrid" if similarities is not None else "keyword"
+        if plan and not settings.generation_enabled:
+            answer, mode, generation_warning = plan["answer"], "extractive", plan["warning"]
+            sources = plan["sources"]
+        else:
+            sources = list(plan["sources"]) if plan else []
+            known = {src["id"] for src in sources}
+            sources.extend(src for src in ranked if src["id"] not in known)
+            sources = sources[:16]
+            answer, mode, generation_warning = generate(model_question, sources, settings,
+                                                          retrieval_question=retrieval_query)
+            if plan and (mode == "extractive" or (mode == "no-evidence" and generation_warning)):
+                answer, mode, generation_warning = plan["answer"], "extractive", " ".join(w for w in (generation_warning,plan["warning"]) if w) or None
+                sources = plan["sources"]
         warning = " ".join(w for w in (retrieval_warning, generation_warning) if w) or None
         if mode == "no-evidence":
             sources = []
-        return {"answer": answer, "mode": mode, "warning": warning,
+        return {"answer": answer, "mode": mode, "warning": warning, "strategy": strategy,
                 "retrieval": "hybrid" if similarities is not None else "bm25",
                 "topic": topic, "followup": followup,
                 "sources": [{"id": i, **{k: src[k] for k in ("document_id", "name", "page", "ordinal", "text", "score")}}

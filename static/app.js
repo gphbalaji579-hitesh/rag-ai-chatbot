@@ -101,7 +101,11 @@ function addAnswer(container,result){
   heading.append(node("span","mini-brand","✳"),node("span",null,"Sourcewise"),node("span","mode",result.mode==="llm"?"AI-generated":result.mode==="no-evidence"?"No evidence":"Extractive answer"));
   container.append(heading);
   if(result.followup)container.append(node("div","followup-note","Continuing the previous topic"));
-  if(result.retrieval)container.append(node("div","followup-note",result.retrieval==="hybrid"?"Semantic + keyword retrieval":"Evidence-filtered keyword retrieval"));
+  if(result.strategy==="aspect-search")container.append(node("div","followup-note","Topic-by-topic document evidence"));
+  else if(result.strategy==="question-heading")container.append(node("div","followup-note","Matched document answer section"));
+  else if(result.strategy==="comparison-evidence")container.append(node("div","followup-note","Evidence for each compared topic"));
+  else if(result.strategy==="extractive-overview")container.append(node("div","followup-note","Extractive document overview"));
+  else if(result.retrieval)container.append(node("div","followup-note",result.retrieval==="hybrid"?"Semantic + keyword retrieval":"Evidence-filtered keyword retrieval"));
   const body=node("div","answer"),details=new Map();
   const sources=result.sources||[];
   const sections=node("div","sources");
