@@ -1,5 +1,7 @@
 """FastAPI entry point. Run with: python -m uvicorn rag.main:app"""
 import re
+import logging
+import httpx
 from typing import Annotated
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile, Depends
 from fastapi.responses import FileResponse
@@ -10,6 +12,8 @@ from .documents import DocumentError, MAX_BYTES
 from .store import Store
 from .retrieval import retrieve
 from .generation import generate
+from .embeddings import EmbeddingIndex
+from .conversation import resolve_question
 
 
 def workspace_id(x_workspace_id: Annotated[str | None, Header()] = None):
@@ -22,18 +26,22 @@ class Question(BaseModel):
     question: str = Field(min_length=2, max_length=1000)
     document_ids: list[str] | None = Field(default=None, max_length=25)
     top_k: int = Field(default=5, ge=1, le=8)
+    previous_topic: str | None = Field(default=None, max_length=1000)
 
 
 def create_app(settings=None):
     settings = settings or Settings.from_env()
     store = Store(settings.database)
-    app = FastAPI(title="Sourcewise RAG API", version="1.0.0",
+    embedding_index = EmbeddingIndex(store, settings) if settings.embedding_model else None
+    app = FastAPI(title="Sourcewise RAG API", version="2.0.0",
                   description="Document retrieval and cited answers for a local-first workspace.")
 
     @app.get("/api/health")
     def health():
         return {"status": "ok", "generation": "llm" if settings.generation_enabled else "extractive",
-                "retrieval": "hybrid" if settings.embedding_model else "bm25"}
+                "retrieval": "hybrid" if embedding_index else "bm25",
+                "embedding_backend": settings.embedding_backend if embedding_index else None,
+                "conversation": True}
 
     @app.get("/api/documents")
     def documents(workspace=Depends(workspace_id)):
@@ -70,15 +78,28 @@ def create_app(settings=None):
         question = body.question.strip()
         if len(question) < 2:
             raise HTTPException(400, "Enter a question.")
+        retrieval_query, model_question, topic, followup = resolve_question(question, body.previous_topic)
         chunks = store.chunks(workspace, body.document_ids)
-        try:
-            sources = retrieve(question, chunks, body.top_k, settings.embedding_model)
-        except (ImportError, OSError, RuntimeError, ValueError):
-            raise HTTPException(503, "Embedding model unavailable. Check server configuration or disable EMBEDDING_MODEL.") from None
-        answer, mode, warning = generate(question, sources, settings)
+        similarities, retrieval_warning = None, None
+        if embedding_index and chunks:
+            try:
+                similarities = embedding_index.similarities(workspace, retrieval_query, chunks)
+            except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, httpx.HTTPError):
+                # Provider failures should not prevent local retrieval or leak credentials/text.
+                logging.getLogger(__name__).warning("Semantic embedding unavailable; using lexical retrieval")
+                retrieval_warning = "Semantic model unavailable; using stricter keyword search."
+        sources = retrieve(retrieval_query, chunks, body.top_k,
+                           similarities=similarities, semantic_threshold=settings.semantic_threshold)
+        answer, mode, generation_warning = generate(model_question, sources, settings,
+                                                      retrieval_question=retrieval_query)
+        warning = " ".join(w for w in (retrieval_warning, generation_warning) if w) or None
+        if mode == "no-evidence":
+            sources = []
         return {"answer": answer, "mode": mode, "warning": warning,
-                "sources": [{"id": i, **{k: s[k] for k in ("document_id", "name", "page", "ordinal", "text", "score")}}
-                            for i, s in enumerate(sources, 1)]}
+                "retrieval": "hybrid" if similarities is not None else "bm25",
+                "topic": topic, "followup": followup,
+                "sources": [{"id": i, **{k: src[k] for k in ("document_id", "name", "page", "ordinal", "text", "score")}}
+                            for i, src in enumerate(sources, 1)]}
 
     @app.get("/")
     def index():

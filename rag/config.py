@@ -15,6 +15,9 @@ class Settings:
     llm_model: str = ""
     llm_api_key: str = ""
     embedding_model: str = ""
+    embedding_backend: str = "sentence-transformers"
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    semantic_threshold: float = .53
 
     @classmethod
     def from_env(cls):
@@ -24,7 +27,16 @@ class Settings:
             llm_model=os.getenv("LLM_MODEL", "").strip(),
             llm_api_key=os.getenv("LLM_API_KEY", "").strip(),
             embedding_model=os.getenv("EMBEDDING_MODEL", "").strip(),
+            embedding_backend=os.getenv("EMBEDDING_BACKEND", "sentence-transformers").strip(),
+            ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/"),
+            semantic_threshold=float(os.getenv("SEMANTIC_THRESHOLD", "0.53")),
         )
+
+    def __post_init__(self):
+        if self.embedding_backend not in {"ollama", "sentence-transformers"}:
+            raise ValueError("EMBEDDING_BACKEND must be ollama or sentence-transformers")
+        if not 0.0 < self.semantic_threshold < 1.0:
+            raise ValueError("SEMANTIC_THRESHOLD must be between 0 and 1")
 
     @property
     def generation_enabled(self):

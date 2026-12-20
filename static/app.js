@@ -4,6 +4,9 @@ const chat = $("conversation");
 const initialWelcome = $("welcome").cloneNode(true);
 let selected = new Set(), docs = [], pending = false, uploading = false;
 let workspace;
+let previousTopic = null, previousScope = null;
+const scopeKey = () => [...selected].sort().join(",");
+function clearTopic() { previousTopic = null; previousScope = null; }
 try { workspace = localStorage.getItem("sourcewise.workspace"); } catch {}
 if (!/^[a-f0-9]{64}$/.test(workspace || "")) {
   workspace = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2,"0")).join("");
@@ -33,18 +36,19 @@ function renderDocs() {
   for(const d of docs) {
     const row=node("div","document");
     const check=node("input");check.type="checkbox";check.checked=selected.has(d.id);check.setAttribute("aria-label","Include "+d.name);
-    check.onchange=()=>{if(check.checked)selected.add(d.id);else selected.delete(d.id);scope();};
+    check.onchange=()=>{if(check.checked)selected.add(d.id);else selected.delete(d.id);clearTopic();scope();};
     const info=node("div","doc-text");const name=node("strong",null,d.name);name.title=d.name;info.append(name,node("small",null,d.chunk_count+" chunks indexed"));
     const remove=node("button","icon-btn","×");remove.type="button";remove.setAttribute("aria-label","Delete "+d.name);
-    remove.onclick=async()=>{if(!confirm("Delete "+d.name+" and its indexed passages?"))return;try{await api("/documents/"+d.id,{method:"DELETE"});selected.delete(d.id);await refresh();notice("Document deleted.");}catch(e){notice(e.message,true);}};
+    remove.onclick=async()=>{if(!confirm("Delete "+d.name+" and its indexed passages?"))return;try{await api("/documents/"+d.id,{method:"DELETE"});selected.delete(d.id);clearTopic();await refresh();notice("Document deleted.");}catch(e){notice(e.message,true);}};
     row.append(check,info,remove);container.append(row);
   }
   scope();
 }
 async function refresh() {
-  const previous=new Set(docs.map(d=>d.id));
+  const previous=new Set(docs.map(d=>d.id)), oldScope=scopeKey();
   docs=await api("/documents");
   selected=new Set(docs.filter(d=>selected.has(d.id)||!previous.has(d.id)).map(d=>d.id));
+  if(scopeKey()!==oldScope)clearTopic();
   renderDocs();
 }
 async function upload(files) {
@@ -72,13 +76,15 @@ drop.addEventListener("drop",e=>upload([...e.dataTransfer.files]));
 $("load-demo").onclick=demo;
 function bindSuggestions(){chat.querySelectorAll("[data-question]").forEach(button=>button.onclick=async()=>{if(!docs.length)await demo();$("question").value=button.dataset.question;$("question").focus();});}
 bindSuggestions();
-$("new-chat").onclick=()=>{if(pending)return;chat.replaceChildren(initialWelcome.cloneNode(true));bindSuggestions();$("question").value="";notice("");$("question").focus();};
+$("new-chat").onclick=()=>{if(pending)return;clearTopic();chat.replaceChildren(initialWelcome.cloneNode(true));bindSuggestions();$("question").value="";notice("");$("question").focus();};
 function scroll(){chat.scrollTop=chat.scrollHeight;}
 function addAnswer(container,result){
   container.replaceChildren();
   const heading=node("div","assistant-header");
   heading.append(node("span","mini-brand","✳"),node("span",null,"Sourcewise"),node("span","mode",result.mode==="llm"?"AI-generated":result.mode==="no-evidence"?"No evidence":"Extractive answer"));
   container.append(heading);
+  if(result.followup)container.append(node("div","followup-note","Continuing the previous topic"));
+  if(result.retrieval)container.append(node("div","followup-note",result.retrieval==="hybrid"?"Semantic + keyword retrieval":"Evidence-filtered keyword retrieval"));
   const body=node("div","answer"),details=new Map();
   const sources=result.sources||[];
   const sections=node("div","sources");
@@ -109,13 +115,17 @@ $("chat-form").addEventListener("submit",async e=>{
   if(!selected.size){notice("Upload and select at least one document first.",true);return;}
   pending=true;scope();notice("");$("welcome")?.remove();
   const user=node("div","message user");user.append(node("div","bubble",question));chat.append(user);
-  const assistant=node("div","message");assistant.append(node("div","loading","Searching selected documents…"));chat.append(assistant);
+  const assistant=node("div","message");assistant.append(node("div","loading","Searching selected documents… First semantic search may take longer while vectors are indexed."));chat.append(assistant);
   $("question").value="";scroll();
   try {
-    const result=await api("/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({question,document_ids:[...selected],top_k:Number($("top-k").value)})});
+    const requestScope=scopeKey();
+    const result=await api("/chat",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({question,document_ids:[...selected],top_k:Number($("top-k").value),
+        previous_topic:previousScope===requestScope?previousTopic:null})});
+    if(scopeKey()===requestScope){previousTopic=result.topic||null;previousScope=requestScope;}
     addAnswer(assistant,result);
   }catch(error){assistant.replaceChildren(node("div","warning",error.message));$("question").value=question;}
   finally{pending=false;scope();scroll();$("question").focus();}
 });
 $("question").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();$("chat-form").requestSubmit();}});
-(async()=>{try{const health=await api("/health");$("engine").textContent=health.generation==="llm"?"LLM generation enabled":"Local extractive mode";$("retrieval").textContent=health.retrieval==="hybrid"?"Hybrid retrieval":"BM25 keyword retrieval";await refresh();}catch(e){$("engine").textContent="Server unavailable";notice(e.message,true);scope();}})();
+(async()=>{try{const health=await api("/health");$("engine").textContent=health.generation==="llm"?"Local / configured LLM":"Local extractive mode";$("retrieval").textContent=health.retrieval==="hybrid"?"Hybrid retrieval · "+health.embedding_backend:"Evidence-filtered BM25";await refresh();}catch(e){$("engine").textContent="Server unavailable";notice(e.message,true);scope();}})();

@@ -1,63 +1,96 @@
-"""Sparse BM25 retrieval; optional dense semantic reranking via sentence-transformers."""
+"""Evidence-gated BM25 and optional cosine hybrid ranking."""
 import math
 import re
 from collections import Counter
-from functools import lru_cache
 
-STOP = set("a an the is are was were be been being to of in on at by for from and or but if it its this that these those with as what which who when where why how can could should would do does did has have had tell me about please explain list give describe any some".split())
+STOP = set("""a an the is are was were be been being to of in on at by for from
+and or but if it its this that these those with as what which who when where why how
+can could should would do does did has have had tell me about please explain list
+give describe any some define definition meaning more further details elaborate
+they them their he she him her us we you your our""".split())
 
 
 def tokens(value):
-    return [t for t in re.findall(r"[^\W_]+", value.lower(), re.UNICODE) if t not in STOP]
+    words = re.findall(r"[^\W_]+", value.casefold(), re.UNICODE)
+    # Conservative plural normalization (e.g. documents -> document).
+    return [w[:-1] if len(w) > 4 and w.endswith("s") and not w.endswith(("ss", "us", "is")) else w
+            for w in words if w not in STOP]
 
 
-@lru_cache(maxsize=1)
-def get_encoder(model):
-    from sentence_transformers import SentenceTransformer
-    return SentenceTransformer(model, trust_remote_code=False)
+def evidence_matches(query, text):
+    """Require both terms for a two- or three-term query, or majority coverage for longer queries.
+
+    A short window prevents two unrelated terms far apart in one chunk from being
+    mistaken for evidence about a compound topic.
+    """
+    terms = set(query)
+    if not terms:
+        return False
+    needed = len(terms) if len(terms) <= 3 else max(2, math.ceil(len(terms) * .55))
+    words = tokens(text)
+    if len(terms.intersection(words)) < needed:
+        return False
+    if len(terms) == 1:
+        return True
+    window = 16 if len(terms) <= 2 else 40
+    hits = Counter()
+    for i, word in enumerate(words):
+        if word in terms:
+            hits[word] += 1
+        if i >= window:
+            old = words[i - window]
+            if old in hits:
+                hits[old] -= 1
+                if hits[old] <= 0:
+                    del hits[old]
+        if len(hits) >= needed:
+            return True
+    return False
 
 
-def retrieve(question, chunks, top_k=5, embedding_model=""):
+def retrieve(question, chunks, top_k=5, *, similarities=None, semantic_threshold=.53):
+    """Rank only evidence-bearing chunks; dense-only hits need an absolute threshold."""
     q = set(tokens(question))
     if not q or not chunks:
         return []
+    if similarities is not None and len(similarities) != len(chunks):
+        raise ValueError("Embedding count mismatch")
     counts = [Counter(tokens(c["text"])) for c in chunks]
     df = Counter(word for counter in counts for word in q if word in counter)
     lengths = [sum(c.values()) for c in counts]
     avg = max(sum(lengths) / len(lengths), 1)
     lexical = []
-    for counter, length in zip(counts, lengths):
+    for chunk, counter, length in zip(chunks, counts, lengths):
+        if not evidence_matches(q, chunk["text"]):
+            lexical.append(0.0)
+            continue
         score = 0.0
         for word in q:
             tf = counter[word]
             if tf:
                 idf = math.log(1 + (len(counts) - df[word] + .5) / (df[word] + .5))
                 score += idf * tf * 2.5 / (tf + 1.5 * (.25 + .75 * length / avg))
-        coverage = len(q.intersection(counter)) / len(q)
-        lexical.append(score * (.5 + .5 * coverage))
-    maximum = max(lexical, default=0)
-    if embedding_model:
-        model = get_encoder(embedding_model)
-        vectors = model.encode([question] + [c["text"] for c in chunks],
-                               normalize_embeddings=True, show_progress_bar=False)
-        semantic = [float(vector @ vectors[0]) for vector in vectors[1:]]
-    else:
-        semantic = [0.0] * len(chunks)
+        lexical.append(score * len(q.intersection(counter)) / len(q))
+    maximum = max(lexical, default=0.0)
     results = []
-    for c, score, similarity in zip(chunks, lexical, semantic):
-        if not score and (not embedding_model or similarity < .42):
+    for i, (chunk, score) in enumerate(zip(chunks, lexical)):
+        similarity = similarities[i] if similarities is not None else 0.0
+        if not score and (similarities is None or similarity < semantic_threshold):
             continue
         normalized = score / maximum if maximum else 0.0
-        rank = .55 * max(0.0, similarity) + .45 * normalized if embedding_model else normalized
-        results.append({**c, "score": round(rank, 4)})
+        rank = (.6 * max(0.0, similarity) + .4 * normalized) if similarities is not None else normalized
+        results.append({**chunk, "score": round(rank, 4)})
     results.sort(key=lambda c: (-c["score"], c["id"]))
-    # Avoid redundant overlapping passages from the same document.
     selected = []
-    for c in results:
-        if any(c["document_id"] == s["document_id"] and c["page"] == s["page"]
-               and abs(c["ordinal"] - s["ordinal"]) <= 1 for s in selected):
+    for candidate in results:
+        if selected and candidate["score"] < selected[0]["score"] * .55:
+            # Do not fill top-K with irrelevant trailing passages.
+            break
+        if any(candidate["document_id"] == s["document_id"]
+               and candidate["page"] == s["page"]
+               and abs(candidate["ordinal"] - s["ordinal"]) <= 1 for s in selected):
             continue
-        selected.append(c)
+        selected.append(candidate)
         if len(selected) == top_k:
             break
     return selected

@@ -1,5 +1,6 @@
 """SQLite document index with workspace isolation and atomic ingestion."""
 import hashlib
+import struct
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -24,6 +25,11 @@ class Store:
                 CREATE TABLE IF NOT EXISTS chunks (
                     id INTEGER PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id)
                          ON DELETE CASCADE, ordinal INTEGER NOT NULL, page INTEGER, text TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS embeddings (
+                    chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
+                    model_key TEXT NOT NULL, vector BLOB NOT NULL,
+                    PRIMARY KEY(chunk_id, model_key)
                 );
                 CREATE INDEX IF NOT EXISTS workspace_idx ON documents(workspace);
                 CREATE INDEX IF NOT EXISTS document_idx ON chunks(document_id);
@@ -94,3 +100,25 @@ class Store:
             params.extend(document_ids)
         with self.connect() as db:
             return [dict(row) for row in db.execute(query + " ORDER BY c.id", params)]
+
+    def get_embeddings(self, workspace, model_key):
+        with self.connect() as db:
+            rows = db.execute("""SELECT e.chunk_id,e.vector,c.document_id FROM embeddings e
+                JOIN chunks c ON c.id=e.chunk_id JOIN documents d ON d.id=c.document_id
+                WHERE d.workspace=? AND e.model_key=?""", (workspace, model_key))
+            vectors = {}
+            for row in rows:
+                data = row["vector"]
+                if data and len(data) % 4 == 0 and len(data) <= 8192 * 4:
+                    vectors[row["chunk_id"]] = (row["document_id"], list(struct.unpack("<" + "f" * (len(data)//4), data)))
+            return vectors
+
+    def save_embeddings(self, workspace, model_key, pairs):
+        with self.connect() as db:
+            for chunk, vector in pairs:
+                # Guard against deletion/reuse of a chunk row while embedding was in flight.
+                db.execute("""INSERT OR REPLACE INTO embeddings(chunk_id,model_key,vector)
+                    SELECT c.id,?,? FROM chunks c JOIN documents d ON d.id=c.document_id
+                    WHERE c.id=? AND c.document_id=? AND d.workspace=?""",
+                    (model_key, struct.pack("<" + "f"*len(vector), *vector),
+                     chunk["id"], chunk["document_id"], workspace))

@@ -2,13 +2,17 @@
 
 A local-first document Q&A application. Upload PDFs, plain text or Markdown, ask questions, and inspect the evidence behind each answer.
 
-**Works immediately without an API key** in extractive mode. Configure a compatible language model to enable Retrieval-Augmented Generation (RAG), and optionally install a sentence-transformer for dense semantic retrieval.
+**Works immediately without an API key** in extractive mode. Configure a compatible language model to enable Retrieval-Augmented Generation (RAG), and enable dense semantic retrieval via Ollama or Sentence Transformers.
 
 ## Features
 
 - Drag-and-drop PDF, TXT and Markdown ingestion, overlapping chunks, and original PDF page citations.
 - Persistent SQLite knowledge base, duplicate detection and document deletion.
-- BM25 keyword retrieval; optional hybrid BM25 + sentence-transformer cosine ranking.
+- Evidence-gated BM25 keyword retrieval with short-query term coverage and proximity filters.
+- Hybrid retrieval combining lexical ranking with dense cosine similarity (Ollama or Sentence Transformers).
+- Persistent, model-specific, workspace-scoped vector caching in SQLite; existing uploaded documents need no re-upload.
+- Follow-up questions carry forward the current conversation topic and reset on a new chat or selected-document change.
+- Insufficient-evidence responses when sources are unrelated or a model abstains.
 - Evidence-grounded LLM generation using a configurable OpenAI-compatible chat-completions endpoint.
 - Extractive fallback when generation is disabled, the model is unavailable, or citations are invalid.
 - Interactive source references, document selection, adjustable top-K retrieval, responsive web UI, and sample knowledge base.
@@ -17,7 +21,7 @@ A local-first document Q&A application. Upload PDFs, plain text or Markdown, ask
 
 ## Quick start (Windows, macOS, Linux)
 
-Python 3.11 or 3.12 recommended.
+Python 3.11 or 3.12 recommended. The base environment also uses ordinary Python dependencies and can run on compatible newer interpreters.
 
 ```bash
 git clone https://github.com/gphbalaji579-hitesh/rag-ai-chatbot.git
@@ -27,6 +31,7 @@ python -m venv .venv
 
 Activate the environment:
 
+- Windows Command Prompt: `.venv\Scripts\activate.bat`
 - Windows PowerShell: `.venv\Scripts\Activate.ps1`
 - macOS/Linux: `source .venv/bin/activate`
 
@@ -37,25 +42,63 @@ python -m uvicorn rag.main:app --reload
 
 Open **http://127.0.0.1:8000**. Click **Add sample knowledge base** or upload your own document, then ask a question.
 
-Try: **What is hybrid retrieval?** or **How do you evaluate RAG systems?**
+Try: **What is hybrid retrieval?** or **What does retrieval evaluation measure?**
 
-## Enable real generative RAG
+## Upgrade an existing installation
 
-The default offline mode retrieves and quotes relevant sentences. It does not synthesize prose with an LLM.
+Stop Uvicorn using **Ctrl+C**. From your existing repository folder, activate the same virtual environment as before and run:
 
-To enable generation, copy `.env.example` to `.env` in the repository root and configure an OpenAI-compatible chat-completions server:
+```cmd
+git pull origin main
+python -m pip install -r requirements.txt
+python -m uvicorn rag.main:app --reload
+```
+
+The SQLite database is unchanged except for a new, automatically created embedding-cache table. Your documents remain in the same workspace when using the same browser and URL. The stricter keyword retrieval works immediately, without installing any model.
+
+## Enable local generative RAG (recommended)
+
+Install [Ollama for Windows](https://ollama.com/download/windows) or the appropriate [Ollama installer](https://ollama.com/download) for your operating system. Make sure Ollama is running, then open a **separate terminal**:
+
+```bash
+ollama pull llama3.2:3b
+ollama pull nomic-embed-text
+ollama list
+```
+
+This downloads a local chat model and a local embedding model. Download size, speed, and memory usage depend on the model and machine. If the 3B model is too slow or does not fit in memory, try `ollama pull llama3.2:1b` and set `LLM_MODEL=llama3.2:1b` (the smaller model may give weaker answers).
+
+If you **do not already have a .env file**, enable both local models by copying the preset from the repository root:
+
+```cmd
+copy local-ai.env.example .env
+```
+
+On macOS/Linux use `cp local-ai.env.example .env`. If you **already have a .env file**, keep your existing database location and edit only the relevant model settings. The preset contains:
 
 ```dotenv
 LLM_BASE_URL=http://127.0.0.1:11434/v1
-LLM_MODEL=llama3.2
+LLM_MODEL=llama3.2:3b
 LLM_API_KEY=
+EMBEDDING_BACKEND=ollama
+EMBEDDING_MODEL=nomic-embed-text
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+SEMANTIC_THRESHOLD=0.53
 ```
 
-This example assumes a locally running Ollama server with the specified model installed (e.g. `ollama pull llama3.2`). Substitute a model available on your machine. The app sends requests to `LLM_BASE_URL/chat/completions`. For a hosted compatible provider, use its base URL, model ID, and API key. Provider access and charges are separate from this application. Restart Uvicorn after changing the environment.
+Restart the app from the repository root:
 
-**Privacy:** When enabled, generation sends the question and retrieved document excerpts to the configured provider. Use a local model for private documents. API keys stay on the server and must never be committed.
+```bash
+python -m uvicorn rag.main:app --reload
+```
 
-### Optional dense embeddings
+Refresh the UI. The sidebar now identifies configured LLM and hybrid retrieval. Ask a question that is covered by a selected source. The first semantic search may take a while because it embeds the selected chunks in batches. Later searches reuse the persisted vectors. The answer header says **AI-generated** when the LLM actually answered with valid citation identifiers. It says **Extractive answer** if generation fell back, or **No evidence** if there was not enough support. An unavailable embedding model falls back to stricter keyword search with a visible warning.
+
+Local Ollama calls use its [embedding API](https://docs.ollama.com/capabilities/embeddings) and [chat completions API](https://docs.ollama.com/api/openai-chat-completions). No paid API key is needed for the local model. An internet connection is needed to download model files initially.
+
+### Alternative: Sentence Transformers
+
+If you prefer a Python embedding model (instead of Ollama embeddings), install the optional dependencies:
 
 ```bash
 python -m pip install -r requirements-semantic.txt
@@ -64,10 +107,17 @@ python -m pip install -r requirements-semantic.txt
 Set in `.env`:
 
 ```dotenv
+EMBEDDING_BACKEND=sentence-transformers
 EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
 ```
 
-Restart the server. The first use can download model weights; dense retrieval encodes the selected passages and query on each request. This is intentionally a simple small-corpus implementation, not a production vector database. Set the variable to empty to return to BM25.
+Restart Uvicorn. The first use downloads the model if not cached. Both backends implement normalized dense embeddings and batched encoding; choose either one. Ollama is the simpler option because you do not need the additional PyTorch/Sentence Transformers dependencies. The embedding threshold is a heuristic, not a calibrated probability; adjust it for your corpus if necessary.
+
+### Optional hosted generation
+
+A compatible hosted chat-completions endpoint can be configured using `LLM_BASE_URL`, `LLM_MODEL` and `LLM_API_KEY`; this is separate from the embedding backend. Hosted providers may charge. Generation sends the question and retrieved excerpts to that provider. An Ollama embedding endpoint receives the selected passage text, so keep its address local for private documents. Keep real API keys in `.env`, never Git.
+
+To use entirely model-free mode, leave `LLM_BASE_URL`, `LLM_MODEL`, and `EMBEDDING_MODEL` empty.
 
 ## Architecture
 
@@ -78,7 +128,9 @@ flowchart LR
     P --> C[Overlapping chunks]
     C --> S[(SQLite)]
     U -->|Question and selected document IDs| A
-    S --> R[BM25 or hybrid retrieval]
+    S --> R[Evidence-gated BM25 or hybrid retrieval]
+    S --> E2[(Cached chunk vectors)]
+    E2 --> R
     A --> R
     R --> G{LLM configured?}
     G -->|Yes| L[Compatible language model]
@@ -95,9 +147,9 @@ flowchart LR
 1. Upload a PDF/TXT/MD document. The parser extracts text, preserving PDF page metadata.
 2. Split its text into 160-word chunks with 35-word overlap. Store chunks and metadata in SQLite.
 3. On a question, load only chunks from the current workspace and selected documents.
-4. Rank by BM25; optionally combine with normalized dense cosine similarity, remove redundant adjacent chunks, and select top K.
+4. Carry forward the original topic for explicit follow-ups. Require lexical evidence or a minimum semantic similarity, rank using BM25 and optional cosine similarity, remove redundant/weak chunks, and select up to K. Dense vectors are computed in batches and cached per chunk and model in SQLite.
 5. Pass excerpts and source IDs to the configured LLM, or extract matching sentences locally.
-6. Validate that the generated citation numbers refer to returned excerpts. Render citations as clickable source cards. Citation validation checks identifiers, not factual correctness.
+6. Allow the model to abstain. Validate paragraph-level citation IDs; if invalid or unavailable, apply the conservative extractive fallback. Render citations as clickable source cards. Citation validation checks identifiers and presence, not factual correctness.
 
 ## API
 
@@ -116,9 +168,10 @@ Example JSON request to `POST /api/chat`:
 
 ```json
 {"question":"What is hybrid retrieval?","top_k":5}
+
 ```
 
-Omit `document_ids` to search all documents in the workspace, or supply an array of selected IDs. An empty array searches none.
+Omit `document_ids` to search all documents in the workspace, or supply an array of selected IDs. An empty array searches none. Optionally send the previous response's `topic` as `previous_topic` for a follow-up; the response reports whether it applied the topic and which retrieval mode actually ran.
 
 ## Repository structure
 
@@ -127,13 +180,16 @@ rag/
   config.py      Server configuration
   documents.py   Parsing and chunking
   store.py       SQLite persistence and workspace scoping
-  retrieval.py   BM25 and optional dense retrieval
+  retrieval.py   Evidence gates, BM25 and hybrid ranking
+  embeddings.py  Ollama / Sentence Transformers and cache
+  conversation.py Follow-up topic resolution
   generation.py  LLM prompting, citation validation, fallback
   main.py        API routes and web UI
 static/          HTML, CSS, JavaScript
 examples/        Sample knowledge base
 tests/           Unit and integration tests
 .env.example     Safe configuration template
+local-ai.env.example  Local Ollama preset
 Dockerfile       Container build
 ```
 
@@ -143,7 +199,7 @@ Dockerfile       Container build
 python -m unittest discover -s tests -v
 ```
 
-Tests cover workspace separation, retrieval, ingestion, duplicate handling, deletion, persistence, unsupported files, page-aware chunking, no-evidence answers, and mocked LLM generation/citation fallback.
+Tests cover workspace separation, ingestion, duplicate handling, deletion, persistence, unsupported files, page-aware chunking, data-privacy relevance regression, follow-ups, hybrid ranking, cached embedding reuse and deletion, both mocked embedding backends, and mocked LLM generation/abstention/citation fallback. Model quality still needs validation with your actual model and document corpus.
 
 ## Docker
 
@@ -158,9 +214,9 @@ Open http://127.0.0.1:8000. Pass model configuration using `--env-file .env` bef
 
 - This is a small, local, single-machine portfolio project. Do not expose the demo API publicly without authentication, quota/rate limiting, HTTPS, upload-body limits, and server-side access control. A random workspace ID is only a capability; there is no user account or password system.
 - Files are capped at 10 MB, 200 PDF pages, 600 chunks per document, and 25 documents/3,000 chunks per workspace. Scanned/image-only PDFs need OCR first; malformed or encrypted PDFs are rejected. Parsing untrusted PDFs in a public service should be sandboxed.
-- BM25 does not understand synonyms; optional embeddings improve semantic coverage. Retrieval scores are relative ranking scores, not confidence probabilities. Lexical overlap may still return irrelevant passages.
-- LLM instructions and citation validation reduce some hallucinations but cannot guarantee factual correctness or eliminate prompt injection. Verify sources. Questions are retrieved independently, not rewritten from conversation history.
-- The SQLite database stays outside Git. Deleting a document removes indexed passages from the application, but is not a forensic secure erase.
+- BM25 does not understand synonyms; optional embeddings improve semantic coverage. Strict gates can miss valid evidence, and even semantic similarity can return tangential results. Retrieval scores are ranking scores, not confidence probabilities.
+- LLM instructions and citation validation reduce some hallucinations but cannot guarantee factual correctness or eliminate prompt injection. Verify sources. Conversation memory tracks a single topical antecedent for explicit follow-ups; it does not retain or trust previous assistant answers and may miss complex references.
+- The SQLite database stays outside Git. Deleting a document removes indexed passages and cached vectors from the application, but is not a forensic secure erase. Vector caches are model-name/backend-specific, not weight-version-specific; use a different versioned model tag if replacing weights. First-time indexing is synchronous and can take time with many documents.
 - No live hosted deployment is included. Model quality, download size, latency and provider costs depend on your chosen model.
 
 ## License
