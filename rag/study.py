@@ -116,14 +116,18 @@ def regions(chunks):
                 yield merge_region(ordered[max(0,i-2):i+2])
 
 
-def aspect_list(text):
+def aspect_list(text, *, named_topics=False):
     parts = [p.strip(" .?!") for p in SPLIT_ASPECTS.split(text) if p.strip(" .?!")]
     labels = []
     for part in parts:
         part = re.sub(r"^(?:its|their|the|also|explain|describe|list|discuss|state|give)\s+", "", part, flags=re.I)
         label = ALIASES.get(part.casefold())
         if label is None:
-            return []  # Do not silently omit an unrecognized request.
+            # Explicit multi-part definition questions can request named concepts
+            # as well as general facets. Require concise literal topic phrases.
+            if not named_topics or len(parts) < 2 or not 1 <= len(tokens(part)) <= 6 or len(part) > 80:
+                return []
+            label = part[:1].upper() + part[1:]
         if label not in labels:
             labels.append(label)
     return labels
@@ -135,7 +139,7 @@ def parse_aspects(question):
         r"^(?:define|what (?:is|are))\s+(.+?)\s+(?:and|then)\s+"
         r"(?:(?:explain|describe|discuss|list|state|outline|mention|give)\s+)?(?:its|their|the)\s+(.+)$", q, re.I)
     if first:
-        labels = aspect_list(first[2])
+        labels = aspect_list(first[2], named_topics=True)
         if labels:
             return first[1], list(dict.fromkeys(["Definition", *labels]))
     second = re.match(
@@ -294,17 +298,30 @@ def aspect_plan(question, all_regions):
         # aspect, so documents need not have textbook-style headings.
         for sentence in re.finditer(r"[^.!?]+(?:[.!?]|$)", region.text):
             text = sentence.group().strip()
-            if not text or text.endswith("?") or not evidence_matches(subject_tokens, text):
+            if not text or text.endswith("?"):
                 continue
-            words = set(tokens(text))
+            sentence_tokens = tokens(text)
+            words = set(sentence_tokens)
             for label in labels:
-                if label == "Definition":
+                if label not in ASPECTS:
+                    # An explicitly requested named concept may have its own
+                    # definition sentence without repeating the parent subject.
+                    # Require an exact token prefix and a definition predicate;
+                    # the surrounding region must still match the parent topic.
+                    phrase = tokens(label)
+                    qualifies = (sentence_tokens[:len(phrase)] == phrase and
+                        bool(re.match(r"^" + r"\s+".join(re.escape(w) for w in label.split()) +
+                                      r"\s+(?:is|are|means?|refers? to|involves?|requires?|describes?|represents?)\b",
+                                      text, re.I)))
+                elif not evidence_matches(subject_tokens, text):
+                    continue
+                elif label == "Definition":
                     qualifies = bool(re.search(r"\b(?:is|are|means?|refers? to|defined as|involves?|consists?|represents?|combines?)\b", text,re.I))
                     if re.search(r"\b(?:is|are) (?:very )?(?:important|essential|crucial|discussed)\b",text,re.I):
                         qualifies = False
                 else:
                     qualifies = any(set(tokens(alias)) <= words for alias in ASPECTS[label] if tokens(alias))
-                if not qualifies or len(words) < 5:
+                if not qualifies or (len(sentence_tokens) if label == 'Definition' else len(words)) < 5:
                     continue
                 # Headed sections carry more context than one matching sentence.
                 score = .30 + .05 * len(qterms.intersection(words)) + (.05 if exact else 0)

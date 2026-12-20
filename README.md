@@ -4,6 +4,8 @@ A local-first document Q&A application. Upload PDFs, Word documents, plain text,
 
 **Works immediately without an API key** in extractive mode. Configure a compatible language model to enable Retrieval-Augmented Generation (RAG), and enable dense semantic retrieval via Ollama or Sentence Transformers.
 
+**Live portfolio demo:** [Try Sourcewise online](https://sourcewise-demo.onrender.com/) — free, read-only sample documents with clickable citations. No installation or API key required. The first visit after inactivity may take about a minute.
+
 ## Features
 
 - Drag-and-drop PDF, DOCX, TXT, Markdown and CSV ingestion, overlapping chunks, and original PDF page citations.

@@ -47,6 +47,16 @@ class PublicDemoTests(unittest.TestCase):
         for question in ("What is hybrid retrieval?", "What is supervised learning?"):
             self.assertEqual(self.client.post("/api/chat",json={"question":question}).json()["mode"],"extractive")
 
+    def test_mixed_multifacet_question(self):
+        result = self.client.post("/api/chat", json={
+            "question": "Define data privacy and explain its benefits, data minimization and purpose limitation."
+        }).json()
+        self.assertEqual(result["mode"], "extractive")
+        self.assertIsNone(result["warning"])
+        for expected in ("responsible collection", "greater user trust", "collecting only", "purpose communicated"):
+            self.assertIn(expected, result["answer"])
+        self.assertTrue(all(s["name"] == "data-privacy-guide.md" for s in result["sources"]))
+
     def test_private_database_never_exposed(self):
         for headers in ({}, {"X-Workspace-ID":"0"*64}, {"X-Workspace-ID":"c"*64}):
             docs = self.client.get("/api/documents", headers=headers).json()

@@ -77,6 +77,14 @@ Wind energy can use agricultural land between turbines.
         self.assertIn("robotic",r["answer"])
         self.assertIn("durable sensors",r["answer"])
 
+    def test_mixed_named_topics_on_unseen_document(self):
+        file_id = self.upload("water.txt", "Water treatment is the removal of contaminants from water. Water treatment benefits include cleaner water and reduced exposure. Sedimentation is settling suspended particles using gravity. Filtration is removing particles by passing water through a filter.")
+        result = self.ask("Define water treatment and explain its benefits, sedimentation, filtration and desalination.", [file_id])
+        for expected in ("removal of contaminants", "cleaner water", "using gravity", "through a filter"):
+            self.assertIn(expected, result["answer"])
+        self.assertIn("Desalination", result["warning"])
+        self.assertIn("Not found", result["answer"])
+
     def test_missing_facet_is_explicit(self):
         file_id=self.upload("rainwater.md","# Rainwater harvesting\n## Definition\nRainwater harvesting is collecting rain for later use.\n## Advantages\nRainwater harvesting reduces dependence on municipal water.")
         r=self.ask("Define rainwater harvesting and explain its advantages and disadvantages.",[file_id])
