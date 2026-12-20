@@ -1,6 +1,9 @@
 """FastAPI entry point. Run with: python -m uvicorn rag.main:app"""
 import re
 import logging
+import tempfile
+from dataclasses import replace
+from pathlib import Path
 import httpx
 from typing import Annotated
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile, Depends
@@ -14,6 +17,7 @@ from .retrieval import retrieve
 from .generation import generate
 from .embeddings import EmbeddingIndex
 from .conversation import resolve_question
+from .public_demo import DemoGuard, DEMO_WORKSPACE, DEMO_FILES
 
 
 def workspace_id(x_workspace_id: Annotated[str | None, Header()] = None):
@@ -31,24 +35,44 @@ class Question(BaseModel):
 
 def create_app(settings=None):
     settings = settings or Settings.from_env()
+    demo_directory = None
+    if settings.public_demo:
+        # Never open a local user database or contact external model providers in the free demo.
+        demo_directory = tempfile.TemporaryDirectory(prefix="sourcewise-public-")
+        settings = replace(settings, database=Path(demo_directory.name) / "knowledge.db",
+                           llm_base_url="", llm_model="", llm_api_key="", embedding_model="")
     store = Store(settings.database)
+    if settings.public_demo:
+        for filename in DEMO_FILES:
+            store.ingest(DEMO_WORKSPACE, filename, (ROOT / "examples" / filename).read_bytes())
     embedding_index = EmbeddingIndex(store, settings) if settings.embedding_model else None
-    app = FastAPI(title="Sourcewise RAG API", version="2.0.0",
-                  description="Document retrieval and cited answers for a local-first workspace.")
+    app = FastAPI(title="Sourcewise RAG API", version="2.1.0",
+                  description="Document retrieval and cited answers for a local-first workspace.",
+                  docs_url=None if settings.public_demo else "/docs",
+                  redoc_url=None if settings.public_demo else "/redoc",
+                  openapi_url=None if settings.public_demo else "/openapi.json")
+    if settings.public_demo:
+        app.state.demo_directory = demo_directory
+        app.add_middleware(DemoGuard)
+
+    def current_workspace(x_workspace_id: Annotated[str | None, Header()] = None):
+        return DEMO_WORKSPACE if settings.public_demo else workspace_id(x_workspace_id)
 
     @app.get("/api/health")
     def health():
         return {"status": "ok", "generation": "llm" if settings.generation_enabled else "extractive",
                 "retrieval": "hybrid" if embedding_index else "bm25",
                 "embedding_backend": settings.embedding_backend if embedding_index else None,
-                "conversation": True}
+                "conversation": True, "public_demo": settings.public_demo}
 
     @app.get("/api/documents")
-    def documents(workspace=Depends(workspace_id)):
+    def documents(workspace=Depends(current_workspace)):
         return store.list_documents(workspace)
 
     @app.post("/api/documents", status_code=201)
-    def upload(file: Annotated[UploadFile, File()], workspace=Depends(workspace_id)):
+    def upload(file: Annotated[UploadFile, File()], workspace=Depends(current_workspace)):
+        if settings.public_demo:
+            raise HTTPException(403, "Uploads are disabled in the public demo.")
         try:
             data = file.file.read(MAX_BYTES + 1)
             document, duplicate = store.ingest(workspace, file.filename or "document", data)
@@ -59,7 +83,9 @@ def create_app(settings=None):
             file.file.close()
 
     @app.post("/api/demo", status_code=201)
-    def demo(workspace=Depends(workspace_id)):
+    def demo(workspace=Depends(current_workspace)):
+        if settings.public_demo:
+            raise HTTPException(403, "The public knowledge base is preloaded.")
         try:
             document, duplicate = store.ingest(workspace, "rag-field-guide.md",
                 (ROOT / "examples" / "rag-field-guide.md").read_bytes())
@@ -68,13 +94,15 @@ def create_app(settings=None):
             raise HTTPException(400, str(e)) from None
 
     @app.delete("/api/documents/{document_id}")
-    def delete(document_id: str, workspace=Depends(workspace_id)):
+    def delete(document_id: str, workspace=Depends(current_workspace)):
+        if settings.public_demo:
+            raise HTTPException(403, "Deletion is disabled in the public demo.")
         if not store.delete(workspace, document_id):
             raise HTTPException(404, "Document not found.")
         return {"deleted": True}
 
     @app.post("/api/chat")
-    def chat(body: Question, workspace=Depends(workspace_id)):
+    def chat(body: Question, workspace=Depends(current_workspace)):
         question = body.question.strip()
         if len(question) < 2:
             raise HTTPException(400, "Enter a question.")

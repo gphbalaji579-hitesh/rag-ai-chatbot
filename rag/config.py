@@ -18,6 +18,7 @@ class Settings:
     embedding_backend: str = "sentence-transformers"
     ollama_base_url: str = "http://127.0.0.1:11434"
     semantic_threshold: float = .53
+    public_demo: bool = False
 
     @classmethod
     def from_env(cls):
@@ -30,6 +31,7 @@ class Settings:
             embedding_backend=os.getenv("EMBEDDING_BACKEND", "sentence-transformers").strip(),
             ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/"),
             semantic_threshold=float(os.getenv("SEMANTIC_THRESHOLD", "0.53")),
+            public_demo=os.getenv("PUBLIC_DEMO", "").strip().lower() in {"1", "true", "yes"},
         )
 
     def __post_init__(self):

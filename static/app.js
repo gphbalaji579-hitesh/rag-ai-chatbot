@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const chat = $("conversation");
 const initialWelcome = $("welcome").cloneNode(true);
-let selected = new Set(), docs = [], pending = false, uploading = false;
+let selected = new Set(), docs = [], pending = false, uploading = false, publicDemo = false;
 let workspace;
 let previousTopic = null, previousScope = null;
 const scopeKey = () => [...selected].sort().join(",");
@@ -40,7 +40,7 @@ function renderDocs() {
     const info=node("div","doc-text");const name=node("strong",null,d.name);name.title=d.name;info.append(name,node("small",null,d.chunk_count+" chunks indexed"));
     const remove=node("button","icon-btn","×");remove.type="button";remove.setAttribute("aria-label","Delete "+d.name);
     remove.onclick=async()=>{if(!confirm("Delete "+d.name+" and its indexed passages?"))return;try{await api("/documents/"+d.id,{method:"DELETE"});selected.delete(d.id);clearTopic();await refresh();notice("Document deleted.");}catch(e){notice(e.message,true);}};
-    row.append(check,info,remove);container.append(row);
+    row.append(check,info);if(!publicDemo)row.append(remove);container.append(row);
   }
   scope();
 }
@@ -52,7 +52,7 @@ async function refresh() {
   renderDocs();
 }
 async function upload(files) {
-  if(uploading)return;
+  if(uploading||publicDemo)return;
   uploading=true;let success=0,fail=[];
   try{
     for(const file of files){
@@ -64,6 +64,7 @@ async function upload(files) {
   }catch(e){notice(e.message,true);}finally{uploading=false;$("file-input").value="";}
 }
 async function demo(){
+  if(publicDemo)return;
   $("load-demo").disabled=true;
   try{await api("/demo",{method:"POST"});await refresh();notice("Sample knowledge base ready.");}catch(e){notice(e.message,true);}finally{$("load-demo").disabled=false;}
 }
@@ -74,9 +75,25 @@ for(const event of ["dragenter","dragover"])drop.addEventListener(event,e=>{e.pr
 for(const event of ["dragleave","drop"])drop.addEventListener(event,e=>{e.preventDefault();drop.classList.remove("drag");});
 drop.addEventListener("drop",e=>upload([...e.dataTransfer.files]));
 $("load-demo").onclick=demo;
+function applyPublicWelcome(root){
+  if(!publicDemo)return;
+  root.querySelector(".eyebrow").textContent="SOURCEWISE · HITESH BALAJI";
+  root.querySelector("h1").replaceChildren(document.createTextNode("Ask documents. "),node("em",null,"See the evidence."));
+  root.querySelector("p").textContent="Try the same retrieval pipeline used in the full Sourcewise RAG project. Select sample sources, ask a question, then inspect its citations.";
+  const steps=root.querySelector(".steps");
+  steps.classList.add("public-steps");steps.replaceChildren();
+  for(const [title,description] of [["Select a source","Choose from curated public documents."],["Ask a question","Retrieve relevant excerpts."],["Verify the answer","Open citations to inspect evidence."]]){
+    const step=node("div");step.append(node("strong",null,title),node("small",null,description));steps.append(step);
+  }
+  root.querySelector(".suggest-label").textContent="TRY A QUESTION";
+  const suggestions=root.querySelector(".suggestions");suggestions.replaceChildren();
+  for(const question of ["What is data privacy?","What is hybrid retrieval?","What is supervised learning?"]){
+    const button=node("button",null,question);button.dataset.question=question;suggestions.append(button);
+  }
+}
 function bindSuggestions(){chat.querySelectorAll("[data-question]").forEach(button=>button.onclick=async()=>{if(!docs.length)await demo();$("question").value=button.dataset.question;$("question").focus();});}
 bindSuggestions();
-$("new-chat").onclick=()=>{if(pending)return;clearTopic();chat.replaceChildren(initialWelcome.cloneNode(true));bindSuggestions();$("question").value="";notice("");$("question").focus();};
+$("new-chat").onclick=()=>{if(pending)return;clearTopic();chat.replaceChildren(initialWelcome.cloneNode(true));applyPublicWelcome($("welcome"));bindSuggestions();$("question").value="";notice("");$("question").focus();};
 function scroll(){chat.scrollTop=chat.scrollHeight;}
 function addAnswer(container,result){
   container.replaceChildren();
@@ -112,10 +129,10 @@ function addAnswer(container,result){
 $("chat-form").addEventListener("submit",async e=>{
   e.preventDefault();const question=$("question").value.trim();
   if(pending||question.length<2)return;
-  if(!selected.size){notice("Upload and select at least one document first.",true);return;}
+  if(!selected.size){notice(publicDemo?"Select at least one sample document first.":"Upload and select at least one document first.",true);return;}
   pending=true;scope();notice("");$("welcome")?.remove();
   const user=node("div","message user");user.append(node("div","bubble",question));chat.append(user);
-  const assistant=node("div","message");assistant.append(node("div","loading","Searching selected documents… First semantic search may take longer while vectors are indexed."));chat.append(assistant);
+  const assistant=node("div","message");assistant.append(node("div","loading",publicDemo?"Searching sample documents…":"Searching selected documents… First semantic search may take longer while vectors are indexed."));chat.append(assistant);
   $("question").value="";scroll();
   try {
     const requestScope=scopeKey();
@@ -128,4 +145,20 @@ $("chat-form").addEventListener("submit",async e=>{
   finally{pending=false;scope();scroll();$("question").focus();}
 });
 $("question").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();$("chat-form").requestSubmit();}});
-(async()=>{try{const health=await api("/health");$("engine").textContent=health.generation==="llm"?"Local / configured LLM":"Local extractive mode";$("retrieval").textContent=health.retrieval==="hybrid"?"Hybrid retrieval · "+health.embedding_backend:"Evidence-filtered BM25";await refresh();}catch(e){$("engine").textContent="Server unavailable";notice(e.message,true);scope();}})();
+(async()=>{
+  try{
+    const health=await api("/health");publicDemo=!!health.public_demo;
+    $("engine").textContent=publicDemo?"Public extractive demo":health.generation==="llm"?"Local / configured LLM":"Local extractive mode";
+    $("retrieval").textContent=health.retrieval==="hybrid"?"Hybrid retrieval · "+health.embedding_backend:"Evidence-filtered BM25";
+    if(publicDemo){
+      $("drop-zone").hidden=true;$("load-demo").hidden=true;$("public-explainer").hidden=false;
+      $("public-banner").hidden=false;
+      $("reference-link").href="https://github.com/gphbalaji579-hitesh/rag-ai-chatbot";
+      $("reference-link").textContent="GitHub repository";
+      $("question").placeholder="Ask about the sample documents…";
+      $("disclaimer").textContent="Sample excerpts only. Please do not submit personal or confidential information.";
+      applyPublicWelcome($("welcome"));bindSuggestions();
+    }
+    await refresh();
+  }catch(e){$("engine").textContent="Server unavailable";notice(e.message,true);scope();}
+})();

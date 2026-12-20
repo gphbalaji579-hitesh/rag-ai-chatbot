@@ -14,6 +14,7 @@
     <header class="brand"><div class="brandmark" aria-hidden="true">S<span>✳</span></div><div><strong>sourcewise</strong><small>Document intelligence</small></div></header>
     <button id="new-chat" class="new-chat"><span>＋</span> New conversation</button>
     <div class="section-title"><span>KNOWLEDGE BASE</span><span id="doc-count">0 files</span></div>
+    <div id="public-explainer" class="public-explainer" hidden><strong>Public demo</strong><p>Explore the read-only sample documents. The full local application supports file uploads and local LLMs.</p></div>
     <label class="upload" id="drop-zone" for="file-input" tabindex="0"><span class="upload-icon">↥</span><strong>Upload documents</strong><small>Drop files or click to browse</small><small class="types">PDF · TXT · MD · up to 10 MB</small></label>
     <input type="file" id="file-input" multiple accept=".pdf,.txt,.md" hidden>
     <div id="documents" class="documents"><p class="muted">No documents yet.</p></div>
@@ -21,8 +22,9 @@
     <div class="sidebar-footer"><div class="dot"></div><div><strong id="engine">Checking engine…</strong><small id="retrieval">Connecting to workspace</small></div></div>
   </aside>
   <main class="main">
-    <header class="topbar"><div class="breadcrumb">Workspace <span>/</span> <strong>Ask documents</strong></div><a href="/docs" target="_blank" rel="noopener" class="api-link">API reference ↗</a></header>
+    <header class="topbar"><div class="breadcrumb">Workspace <span>/</span> <strong>Ask documents</strong></div><a id="reference-link" href="/docs" target="_blank" rel="noopener" class="api-link">API reference ↗</a></header>
     <div id="notice" role="status" aria-live="polite" hidden></div>
+    <div id="public-banner" class="public-banner" hidden><strong>Live portfolio demo</strong> · Free extractive mode with cited evidence. No uploads or AI API key required.</div>
     <section id="conversation" class="conversation" aria-label="Conversation" aria-live="polite">
       <div class="welcome" id="welcome">
         <div class="eyebrow"><span>✳</span> RETRIEVAL-AUGMENTED GENERATION</div>
@@ -37,9 +39,9 @@
       <form id="chat-form" class="composer">
         <div class="composer-top"><span class="source-dot"></span><span id="scope">No sources selected</span><label>Results <select id="top-k" aria-label="Number of retrieved sources"><option>3</option><option selected>5</option><option>8</option></select></label></div>
         <textarea id="question" rows="2" maxlength="1000" placeholder="Ask a question about your documents…" aria-label="Your question" required></textarea>
-        <div class="composer-bottom"><span>Enter to send · Shift + Enter for a new line</span><button id="send" type="submit" aria-label="Send question">↑</button></div>
+        <div class="composer-bottom"><span>Enter to send · Shift + Enter for a new line</span><button id="send" type="submit" aria-label="Send question" disabled>↑</button></div>
       </form>
-      <p class="disclaimer">Answers may be incomplete. Always check the cited source.</p>
+      <p class="disclaimer" id="disclaimer">Answers may be incomplete. Always check the cited source.</p>
     </footer>
   </main>
 </div>

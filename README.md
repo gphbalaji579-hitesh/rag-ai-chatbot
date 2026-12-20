@@ -210,6 +210,39 @@ docker run --rm -p 127.0.0.1:8000:8000 -v sourcewise-data:/app/data sourcewise
 
 Open http://127.0.0.1:8000. Pass model configuration using `--env-file .env` before the image name if desired; a model server must be reachable from the container.
 
+## Public portfolio demo (Render)
+
+The existing local app is not suitable for direct public exposure. For a free recruiter-friendly deployment, the repository includes a dedicated **read-only public demo mode**, configured by `PUBLIC_DEMO=1`.
+
+- Indexes three original sample documents on launch and exposes their evidence-backed answers without an AI key.
+- Uses a separate temporary database, independent of any local documents or configured database path.
+- Disables LLM and embedding provider calls, personal file uploads, document deletion, and the interactive API documentation.
+- Enforces an 8 KiB JSON question limit, limited concurrent queries, bounded per-client/global rate caps, and same-origin security headers. These are safeguards for a small demo, not a production DDoS defense.
+- No visitor questions are stored in the database. Recruiters can select documents, ask questions, follow up, and inspect source citations.
+- The public site clearly labels its answers as **extractive**. Full local RAG with generative models and document upload is still available from this repository.
+
+Run the public edition locally to preview it without affecting your private database:
+
+```cmd
+set PUBLIC_DEMO=1
+python -m uvicorn rag.main:app
+```
+
+Stop the server and run `set PUBLIC_DEMO=` to return to the local edition.
+
+`render.yaml` is a ready-to-deploy Render Blueprint. On Render, connect this GitHub repository and select branch `main`. Use the **Free** instance type. If configuring a Web Service manually:
+
+| Setting | Value |
+|---|---|
+| Runtime | Python |
+| Build command | `pip install -r requirements.txt` |
+| Start command | `python -m uvicorn rag.main:app --host 0.0.0.0 --port $PORT --no-access-log` |
+| Health check | `/api/health` |
+| Environment variable | `PUBLIC_DEMO=1` |
+| Python version | `3.12.10` |
+
+Use the HTTPS URL returned by Render after deployment. Free service instances can sleep when idle and take a while to wake; sample documents are recreated on each start. No personal files or secrets should be added to GitHub or the public hosting service. See [Render's free service limitations](https://render.com/docs/free).
+
 ## Limitations and deployment
 
 - This is a small, local, single-machine portfolio project. Do not expose the demo API publicly without authentication, quota/rate limiting, HTTPS, upload-body limits, and server-side access control. A random workspace ID is only a capability; there is no user account or password system.
